@@ -1,0 +1,9 @@
+services:
+  spark:
+    build: .
+    image: spark-pipelines:local
+    working_dir: /workspace
+    volumes:
+      - ..:/workspace
+    stdin_open: true
+    tty: true

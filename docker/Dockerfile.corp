@@ -1,0 +1,62 @@
+# Corporate variant: trusts the company root CA (TLS-intercepting proxy) and
+# installs Python packages from JFrog Artifactory instead of public PyPI.
+#
+# Build:
+#   docker build -f Dockerfile.corp -t spark-pipelines:corp \
+#     --build-arg PIP_INDEX_URL=https://artifactory.yourco.com/artifactory/api/pypi/<pypi-repo>/simple .
+#
+# Requires corp-ca.pem (the corporate root CA, PEM/Base-64 format) next to this file.
+
+# If pulling from Docker Hub is blocked, use your Artifactory Docker remote instead:
+# FROM artifactory.yourco.com/<docker-remote-repo>/python:3.13-slim-bookworm
+FROM python:3.13-slim-bookworm
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# 1. Trust the corporate CA BEFORE any apt-get/pip step. Must be copied with a
+#    .crt extension or update-ca-certificates ignores it.
+COPY corp-ca.pem /usr/local/share/ca-certificates/corp-ca.crt
+RUN update-ca-certificates
+
+# pip (via certifi), requests, and curl each use their own CA bundle rather than
+# the system store — point them all at the system bundle that now includes the
+# corporate CA.
+ENV PIP_CERT=/etc/ssl/certs/ca-certificates.crt \
+    REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+
+# 2. Resolve packages through Artifactory.
+ARG PIP_INDEX_URL=https://artifactory.yourco.com/artifactory/api/pypi/pypi-remote/simple
+ENV PIP_INDEX_URL=${PIP_INDEX_URL}
+
+# Java installed after the CA is trusted, so the JVM keystore
+# (/etc/ssl/certs/java/cacerts) picks up the corporate CA too — matters if Spark
+# ever fetches jars (spark-submit --packages) through Artifactory.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        openjdk-17-jdk-headless \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+ENV PATH="${JAVA_HOME}/bin:${PATH}"
+
+# Same dependency set as the main Dockerfile: pyspark + the runtime deps of the
+# Declarative Pipelines (spark-pipelines) module.
+RUN pip install --no-cache-dir \
+        pyspark==4.1.2 \
+        pyyaml \
+        pyarrow \
+        pandas \
+        numpy \
+        grpcio \
+        grpcio-status \
+        protobuf \
+        googleapis-common-protos \
+        zstandard
+
+ENV PYSPARK_PYTHON=python3 \
+    PYSPARK_DRIVER_PYTHON=python3
+
+WORKDIR /workspace
+
+CMD ["bash"]
